@@ -55,6 +55,12 @@ namespace RunningGame.UI
         private float _referenceButtonHeight = 56f;
         private ScrollDragGuard _scrollDragGuard;
 
+        /// <summary>设置面板（Panel_Options）的开合过渡组件，运行时补挂。</summary>
+        private ButtonFeelPanel _settingsFeel;
+
+        /// <summary>本组弹窗共享的压暗层（Scrim），运行时补挂。</summary>
+        private ModalScrimGroup _scrimGroup;
+
         // 记录场景里手动摆好的指针位置与起始按钮的 Y，作为运行时定位基准。
         // X 始终锁定在作者设置的位置，Y 只按选中按钮的相对高度移动，
         // 这样每次运行指针都落在设置的位置，而不会被偏移量推到更左边。
@@ -82,17 +88,64 @@ namespace RunningGame.UI
             if (settingsBackButton == null && settingsPanel != null)
                 settingsBackButton = FindBackButton(settingsPanel.transform);
 
-            if (startButton != null) startButton.onClick.AddListener(OnStart);
-            if (levelSelectButton != null) levelSelectButton.onClick.AddListener(OnLevelSelect);
-            if (settingsButton != null) settingsButton.onClick.AddListener(OnSettings);
-            if (quitButton != null) quitButton.onClick.AddListener(OnQuit);
+            // 离场门禁：换场景 / 退出 / 关面板的按钮，等 ButtonFeelDefaults.ExitActionDelaySeconds
+            // 秒让回弹（松开弹簧 + 文字二次跳）播完再执行动作；
+            // 点完还留在原地的按钮走 RunImmediate：等待期间一律忽略，否则立即执行（不加延时）。
+            // 下面这些 public 回调方法本身保持"直接调用即立即执行"，延时只加在接线处。
+            if (startButton != null) startButton.onClick.AddListener(() => ButtonExitGate.Run(this, OnStart));
+            if (levelSelectButton != null) levelSelectButton.onClick.AddListener(() => ButtonExitGate.RunImmediate(OnLevelSelect));
+            if (settingsButton != null) settingsButton.onClick.AddListener(() => ButtonExitGate.RunImmediate(OnSettings));
+            if (quitButton != null) quitButton.onClick.AddListener(() => ButtonExitGate.Run(this, OnQuit));
 
-            if (level1Button != null) level1Button.onClick.AddListener(() => OnLevelClicked(level1Scene));
-            if (level2Button != null) level2Button.onClick.AddListener(() => OnLevelClicked(level2Scene));
-            if (levelBackButton != null) levelBackButton.onClick.AddListener(OnBack);
-            if (settingsBackButton != null) settingsBackButton.onClick.AddListener(OnBack);
+            if (level1Button != null) level1Button.onClick.AddListener(() => ButtonExitGate.Run(this, () => OnLevelClicked(level1Scene)));
+            if (level2Button != null) level2Button.onClick.AddListener(() => ButtonExitGate.Run(this, () => OnLevelClicked(level2Scene)));
+            if (levelBackButton != null) levelBackButton.onClick.AddListener(() => ButtonExitGate.Run(this, OnBack));
+            if (settingsBackButton != null) settingsBackButton.onClick.AddListener(() => ButtonExitGate.Run(this, OnBack));
+
+            // 运行时给设置面板补挂开合过渡组件（不改场景、不改 prefab）。
+            // 补挂时面板处于隐藏状态，组件的 Awake 会被推迟到真正显示的那一刻，
+            // 因此不会在场景启动时误播一次弹出动画。
+            _settingsFeel = EnsurePanelFeel(settingsPanel);
+
+            // 运行时给本组弹窗挂上**共享的压暗层**（Panel_LevelSelect 与 Panel_Options 共用一块）。
+            // 压暗层建在 TitleRoot 下：主页的背景 / 飞鸟 / 主角 / 菜单按钮 / 标题
+            // 都被压在灰底下面，两个弹窗都在灰底上面；
+            // 同组互切（Options ↔ LevelSelect）时灰底常亮，不会闪。
+            _scrimGroup = ModalScrimGroup.Attach(
+                levelSelectPanel != null ? levelSelectPanel.transform.parent as RectTransform : null,
+                false,
+                levelSelectPanel,
+                settingsPanel);
 
             SetupLevelPointer();
+        }
+
+        /// <summary>
+        /// 运行时给面板补挂开合过渡组件：已经有就取，没有就挂一个。
+        /// 面板一律走运行时补挂，不改场景与 prefab。
+        /// </summary>
+        /// <param name="panel">目标面板 GameObject，可以为空。</param>
+        /// <returns>面板上的过渡组件；面板为空时返回 null。</returns>
+        private static ButtonFeelPanel EnsurePanelFeel(GameObject panel)
+        {
+            if (panel == null) return null;
+            ButtonFeelPanel feel = panel.GetComponent<ButtonFeelPanel>();
+            if (feel == null) feel = panel.AddComponent<ButtonFeelPanel>();
+            return feel;
+        }
+
+        /// <summary>
+        /// 首帧再同步一次关卡按钮的手感基准。
+        /// <para>
+        /// 原因：新手感组件是运行时由 <see cref="UiSfxAutoBinder"/> 自动补挂的，
+        /// 而关卡按钮 3/4/5 是本类在 Awake 里克隆出来的。
+        /// 自动绑定发生在 AfterSceneLoad、晚于 Awake，所以 Awake 里那次同步通常还是空操作；
+        /// 这里在首帧补一次，才能真正把克隆体刚摆好的缩放落成手感组件的基准。
+        /// </para>
+        /// </summary>
+        private void Start()
+        {
+            RecaptureLevelButtonFeel();
         }
 
         // 构建关卡滚动窗口（Viewport + Content + VerticalScrollbar）：
@@ -253,6 +306,10 @@ namespace RunningGame.UI
                 _levelButtonBaseScale[i] = brt.localScale;
             }
 
+            // 摆位与基准记录都完成了：把刚写进去的缩放同步给按钮手感组件，
+            // 让克隆体的手感基准就是这里写下的这个值，而不是更早捕获到的旧基准。
+            RecaptureLevelButtonFeel();
+
             // 关卡指针：用主指针克隆，挂在 panel 最上层，不会被视口裁剪
             if (levelPointer == null && pointer != null)
             {
@@ -269,6 +326,33 @@ namespace RunningGame.UI
             }
 
             if (_levelScroll != null) _levelScroll.verticalNormalizedPosition = 1f;
+        }
+
+        /// <summary>
+        /// 把关卡按钮当前摆好的缩放同步成按钮手感组件的基准。
+        /// <para>
+        /// 关卡按钮 3/4/5 是运行时克隆出来的克隆体，克隆之后本类又统一给它们写了一遍
+        /// sizeDelta 与 localScale（这部分承担布局职责，不能删）。
+        /// 手感组件如果在克隆之前就已经存在，它捕获到的基准可能是克隆体摆位之前的旧值；
+        /// 这里在摆位完成之后重新捕获一次，保证手感组件的基准就是当前实际摆好的缩放，
+        /// 不会带着一个中间值去做呼吸与回弹。
+        /// </para>
+        /// <para>
+        /// 手感组件还没被自动补挂时这里是空操作，等 <see cref="UiSfxAutoBinder"/> 补挂之后
+        /// 由 <see cref="Start"/> 再补一次。
+        /// </para>
+        /// </summary>
+        private void RecaptureLevelButtonFeel()
+        {
+            if (_levelButtons == null) return;
+
+            for (int i = 0; i < _levelButtons.Length; i++)
+            {
+                if (_levelButtons[i] == null) continue;
+
+                var feel = _levelButtons[i].GetComponent<ButtonFeel>();
+                if (feel != null) feel.RecaptureBase();
+            }
         }
 
         // 上/下键在 [Level1..Level5, Back] 之间循环：
@@ -555,7 +639,17 @@ namespace RunningGame.UI
                 Debug.Log("[Title] 该面板尚未配置（将在暂停菜单任务中复用统一面板）。");
                 return;
             }
-            panel.SetActive(true);
+
+            // 面板还没显示时激活它，OnEnable 会自动播弹出；
+            // 面板正处在关闭动画里（此时仍是激活状态）则直接重播弹出，把它拉回来。
+            if (!panel.activeSelf)
+            {
+                panel.SetActive(true);
+            }
+            else if (panel == settingsPanel && _settingsFeel != null)
+            {
+                _settingsFeel.PlayOpen();
+            }
 
             // 打开关卡面板时回到顶部并默认选中第一关，让指针立刻有指向目标。
             if (panel == levelSelectPanel)
@@ -574,8 +668,17 @@ namespace RunningGame.UI
 
         public void HidePanels()
         {
+            // 关卡选择面板不在本任务的目标面板之列，保持瞬时关闭；
+            // 设置面板（Panel_Options）走 Q 弹关闭过渡，缩到 0.94 后自动隐藏。
             if (levelSelectPanel != null) levelSelectPanel.SetActive(false);
-            if (settingsPanel != null) settingsPanel.SetActive(false);
+
+            if (settingsPanel == null) return;
+            if (_settingsFeel != null)
+            {
+                _settingsFeel.PlayClose();
+                return;
+            }
+            settingsPanel.SetActive(false);
         }
 
         // 拖动滚动列表松手时，避免误触关卡按钮的点击。

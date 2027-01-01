@@ -38,6 +38,12 @@ public class FlagVictory : MonoBehaviour
     private bool won;
     private AudioSource victorySource;
 
+    /// <summary>结果面板的开合过渡组件，运行时补挂。</summary>
+    private RunningGame.UI.ButtonFeelPanel _resultFeel;
+
+    /// <summary>结算面板的压暗层（Scrim），运行时补挂。</summary>
+    private RunningGame.UI.ModalScrimGroup _resultScrim;
+
     public static bool HasVictory { get; private set; }
 
     static FlagVictory()
@@ -57,12 +63,58 @@ public class FlagVictory : MonoBehaviour
         ResolveUiReferences();
 
         if (victoryText != null) victoryText.gameObject.SetActive(false);
-        if (resultPanel != null) resultPanel.SetActive(false);
 
+        // 运行时给结果面板补挂开合过渡组件（不改场景、不改 prefab）。
+        _resultFeel = EnsurePanelFeel(resultPanel);
+
+        // 运行时给结算面板补挂压暗层：压暗层建在 Canvas 下、ResultPanel **外面**，
+        // 因此结算卡片自己缩放时灰底纹丝不动；
+        // 压暗浓度与其它弹窗一致（0.55），点 Continue / Main Menu 的离场流程完全不受影响。
+        _resultScrim = RunningGame.UI.ModalScrimGroup.Attach(
+            resultPanel != null ? resultPanel.transform.parent as RectTransform : null,
+            false,
+            resultPanel);
+
+        // 初始化：结果面板此时还没显示，走关闭过渡等于什么都不做（组件内部会跳过已隐藏的面板）。
+        CloseResultPanel();
+
+        // 离场门禁：这两个按钮点了之后按钮自己就离开画面了（换场景 / 退出），
+        // 所以等 ButtonFeelDefaults.ExitActionDelaySeconds 秒让回弹播完再执行。
+        // 门禁包住的是整个回调方法，因此 StopVictorySound()（含 AudioListener.pause = false）
+        // 与 Time.timeScale = 1 全部在延时之后才执行，等待期间一律不提前做。
         if (continueButton != null)
-            continueButton.onClick.AddListener(OnContinueButtonClick);
+            continueButton.onClick.AddListener(() => RunningGame.UI.ButtonExitGate.Run(this, OnContinueButtonClick));
         if (quitButton != null)
-            quitButton.onClick.AddListener(OnQuitButtonClick);
+            quitButton.onClick.AddListener(() => RunningGame.UI.ButtonExitGate.Run(this, OnQuitButtonClick));
+    }
+
+    /// <summary>
+    /// 运行时给面板补挂开合过渡组件：已经有就取，没有就挂一个。
+    /// 面板一律走运行时补挂，不改场景与 prefab。
+    /// </summary>
+    /// <param name="panel">目标面板 GameObject，可以为空。</param>
+    /// <returns>面板上的过渡组件；面板为空时返回 null。</returns>
+    private static RunningGame.UI.ButtonFeelPanel EnsurePanelFeel(GameObject panel)
+    {
+        if (panel == null) return null;
+        RunningGame.UI.ButtonFeelPanel feel = panel.GetComponent<RunningGame.UI.ButtonFeelPanel>();
+        if (feel == null) feel = panel.AddComponent<RunningGame.UI.ButtonFeelPanel>();
+        return feel;
+    }
+
+    /// <summary>
+    /// 关闭结果面板：走 Q 弹关闭过渡，缩到 0.94 之后由过渡组件自动 SetActive(false)。
+    /// 面板本来就没显示时不做任何事。
+    /// </summary>
+    private void CloseResultPanel()
+    {
+        if (resultPanel == null) return;
+        if (_resultFeel != null)
+        {
+            _resultFeel.PlayClose();
+            return;
+        }
+        resultPanel.SetActive(false);
     }
 
     private void ResolveUiReferences()
