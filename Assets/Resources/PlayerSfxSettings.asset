@@ -17,7 +17,7 @@ MonoBehaviour:
   bunnyMoveLoopClip: {fileID: 8300000, guid: e886162b29dc28f49bcba93ce22ba28c, type: 3}
   sheepMoveLoopClip: {fileID: 8300000, guid: cb4f238a48e3bee42bf92ce9d8fa4ecb, type: 3}
   jumpVolume: 0.3
-  landVolume: 0.3
+  landVolume: 0.4
   bunnyMoveVolume: 0.45
   sheepMoveVolume: 0.12
   landMinFallDistance: 0.2
